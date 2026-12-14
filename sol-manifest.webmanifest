@@ -1,0 +1,16 @@
+{
+  "name": "Sol · Spanish",
+  "short_name": "Sol",
+  "description": "Learn Spanish with bite-size lessons: speaking, listening, reading, writing and videos.",
+  "start_url": "spanish-app.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#ffffff",
+  "theme_color": "#e8452c",
+  "icons": [
+    { "src": "sol-icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "sol-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "sol-icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

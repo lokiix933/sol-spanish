@@ -211,7 +211,7 @@ const activeDecks = () => deckList().filter(d => S.deckOn[d.id] && d.cards.lengt
 const endOfDay = () => { const d = new Date(); d.setHours(23,59,59,999); return d.getTime(); };
 function queueCounts(ids){
   const now = Date.now(), eod = endOfDay(); let n=0, l=0, r=0;
-  const newLeft = Math.max(0, S.set.newPerDay - lg().nw);
+  const newLeft = Math.max(0, S.set.newPerDay + (lg().xn||0) - lg().nw);
   ids.forEach(id => deckCards(deckById(id)||{cards:[]}).forEach(c => { const st = S.cards[c.id]; if (!st) n++; else if (st.q===1||st.q===3) { if (st.due <= now + 20*MIN) l++; } else if (st.due <= eod) r++; }));
   n = Math.min(n, newLeft); return {n, l, r, total:n+l+r};
 }
@@ -244,7 +244,7 @@ function preview(st, r){ const n = nextState(st, r); n.reps--; return ivlLabel(n
 function study(ids, title){
   if (!ids.length) { toast("Turn on at least one deck first"); return; }
   const now = Date.now(), eod = endOfDay(), all = ids.flatMap(id => deckCards(deckById(id)||{cards:[]}));
-  const newLeft = Math.max(0, S.set.newPerDay - lg().nw);
+  const newLeft = Math.max(0, S.set.newPerDay + (lg().xn||0) - lg().nw);
   let fresh = all.filter(c => !S.cards[c.id]).slice(0, newLeft);
   const rev = shuffle(all.filter(c => S.cards[c.id] && S.cards[c.id].q===2 && S.cards[c.id].due <= eod));
   const lrn = () => all.filter(c => S.cards[c.id] && (S.cards[c.id].q===1||S.cards[c.id].q===3));
@@ -263,9 +263,14 @@ function study(ids, title){
     const box = $("#ovb .in");
     if (!card) {
       const xp = Math.max(2, Math.round(done/2)); if (done) { addXP(xp); S.cnt.review += done; save(); checkAch(); planCheck(); sfx("done"); confetti(); }
-      box.innerHTML = `<div class="done-screen">${sol("m")}<h1>${done?"¡Hecho!":"All caught up"}</h1><p class="muted" style="font-weight:700">${done?`${done} reviews in ${Math.max(1,Math.round((Date.now()-t0)/60000))} min · +${xp} XP`:"Nothing is due right now. Come back later, or turn on another deck."}</p>
-        ${done?`<p class="muted">Retention today: ${Math.round(100*(done-again)/done)}%</p>`:""}<button class="btn" id="fcend">Done</button></div>`;
-      $("#fcend").onclick = closeOv; return;
+      const unseen = all.filter(c => !S.cards[c.id]).length, later = lrn().length;
+      box.innerHTML = `<div class="done-screen">${sol("m")}<h1>${done?"¡Hecho!":"All caught up"}</h1><p class="muted" style="font-weight:700">${done?`${done} reviews in ${Math.max(1,Math.round((Date.now()-t0)/60000))} min · +${xp} XP`:`You've done today's ${S.set.newPerDay + (lg().xn||0)} new cards and nothing is due for review yet.`}</p>
+        ${done?`<p class="muted">Retention this session: ${Math.round(100*(done-again)/done)}%</p>`:""}
+        ${later?`<p class="muted">${later} card${later>1?"s are":" is"} still being learned and will come back in a few minutes.</p>`:""}
+        <div class="row" style="justify-content:center">${unseen?`<button class="btn blue" id="fcmore">Learn 10 more new cards</button>`:""}<button class="btn ${unseen?"ghost":""}" id="fcend">Done</button></div></div>`;
+      $("#fcend").onclick = closeOv;
+      if ($("#fcmore")) $("#fcmore").onclick = () => { lg().xn = (lg().xn||0) + 10; save(); study(ids, title); };
+      return;
     }
     const c = queueCounts(ids), st = S.cards[card.id];
     const front = card.rev ? `<div class="mean" style="font-size:30px">${esc(card.en)}</div><div class="muted" style="font-weight:700">Say it in Spanish</div>` : `<div class="big">${esc(card.es)}</div>`;
@@ -633,7 +638,7 @@ const VIEWS = {
   cards(el){
     const ids = activeDecks(), c = queueCounts(ids);
     let h = `<div class="hero">${sol()}<div><h1>Flashcards</h1><p>Spaced repetition, like Anki. Recall the answer before you flip, then be honest.</p>
-      <div class="row" style="margin-top:12px"><button class="btn blue" data-study="1" ${c.total?"":"disabled"}>Study now</button><div class="cnt"><span class="n">${c.n} new</span><span class="l">${c.l} learning</span><span class="d">${c.r} due</span></div></div></div></div>
+      <div class="row" style="margin-top:12px"><button class="btn blue" data-study="1">Study now</button><div class="cnt"><span class="n">${c.n} new</span><span class="l">${c.l} learning</span><span class="d">${c.r} due</span></div></div></div></div>
       <p class="muted" style="font-weight:700">Switch decks on to include them in your daily study. Tap a deck to study it on its own or browse it.</p><div class="list">`;
     deckList().forEach((d,i) => {
       const k = queueCounts([d.id]), col = ["#e8452c","#3b6fe0","#2bb673","#c2368a","#f08c00","#7a4fd6","#0f9d8a","#d6336c","#1c7ed6","#b5651d","#5f3dc4","#2f9e44","#e67700","#0b7285","#a61e4d","#364fc7"][i%16];
@@ -733,7 +738,7 @@ function openDeck(id){
     const lab = !st ? `<span class="pill">new</span>` : st.q===2 ? `<span class="pill on">${ivlLabel(st.ivl*DAY)}</span>` : `<span class="pill" style="background:var(--bad);color:#fff">learning</span>`;
     return `<tr><td><span data-say="${esc(c[0])}" style="cursor:pointer">${esc(c[0])}</span>${c[2]?`<br><small class="muted" style="font-weight:600">${esc(c[2])}</small>`:""}</td><td>${esc(c[1])}</td><td>${lab}${d.id==="mine"?` <button class="btn ghost sm" style="min-height:28px;padding:0 8px" data-del="${esc(c[0])}">✕</button>`:""}</td></tr>`; }).join("");
   box.innerHTML = `<p class="muted" style="font-weight:700">${esc(d.desc)} · ${esc(d.level)}</p>
-    <div class="row" style="margin:10px 0 16px"><button class="btn blue" id="dst" ${k.total?"":"disabled"}>Study this deck</button><div class="cnt"><span class="n">${k.n} new</span><span class="l">${k.l}</span><span class="d">${k.r} due</span></div></div>
+    <div class="row" style="margin:10px 0 16px"><button class="btn blue" id="dst">Study this deck</button><div class="cnt"><span class="n">${k.n} new</span><span class="l">${k.l}</span><span class="d">${k.r} due</span></div></div>
     ${d.id==="mine"?`<button class="btn ghost sm" id="dadd" style="margin-bottom:12px">${icon("plus")} Add a card</button>`:""}
     <input type="text" id="dq" placeholder="Search ${d.cards.length} cards"><table style="margin-top:10px"><tbody id="dt">${rowsHTML("")}</tbody></table>`;
   $("#dst").onclick = () => study([id], d.title);

@@ -76,7 +76,9 @@ function say(t, slow, onend){
   stopVoice(); if (!t) return;
   const h = fnv64(akey(t));
   if (S.set.voiceMode !== "device" && AIDX.has(h)) {
-    VA.src = "sol-audio/"+h+".mp3"; VA.playbackRate = (slow ? .72 : 1) * S.set.rate; VA.preservesPitch = true;
+    const rate = (slow ? .7 : 1) * S.set.rate;   /* a new src resets playbackRate to defaultPlaybackRate, so set both and re-apply once playing */
+    VA.defaultPlaybackRate = rate; VA.src = "sol-audio/"+h+".mp3"; VA.playbackRate = rate; VA.preservesPitch = VA.webkitPreservesPitch = true;
+    VA.onplaying = () => { if (VA.playbackRate !== rate) VA.playbackRate = rate; };
     VA.onended = () => onend && onend();
     VA.play().catch(() => tts(t, slow, onend)); return;
   }
@@ -824,7 +826,7 @@ function openPod(id){
 }
 const POD = $("#pod"); let PCUR = null, lastT = null;
 function playPod(p, e){
-  stopVoice(); PCUR = {p, e}; POD.src = e.u; POD.playbackRate = S.set.podRate || 1;
+  stopVoice(); PCUR = {p, e}; POD.defaultPlaybackRate = S.set.podRate || 1; POD.src = e.u; POD.playbackRate = S.set.podRate || 1; POD.onplaying = () => { if (POD.playbackRate !== (S.set.podRate||1)) POD.playbackRate = S.set.podRate || 1; };
   const st = S.pod[e.u]; POD.currentTime = 0;
   POD.addEventListener("loadedmetadata", () => { if (st?.t && !st.done) POD.currentTime = st.t; }, {once:true});
   POD.play().catch(()=>{}); $("#pimg").src = p.img; $("#ptt").innerHTML = `${esc(e.t)}<small>${esc(p.name)}</small>`;
@@ -843,7 +845,7 @@ POD.addEventListener("timeupdate", () => {
 $("#pplay").onclick = () => POD.paused ? POD.play() : POD.pause();
 $("#pback").onclick = () => POD.currentTime = Math.max(0, POD.currentTime-10);
 $("#pfwd").onclick = () => POD.currentTime += 10;
-$("#prate").onclick = () => { const r = [1,1.15,.8,.9][([1,1.15,.8,.9].indexOf(S.set.podRate||1)+1)%4]; S.set.podRate = r; POD.playbackRate = r; $("#prate").textContent = r+"×"; save(); };
+$("#prate").onclick = () => { const r = [1,1.15,.8,.9][([1,1.15,.8,.9].indexOf(S.set.podRate||1)+1)%4]; S.set.podRate = r; POD.defaultPlaybackRate = r; POD.playbackRate = r; $("#prate").textContent = r+"×"; save(); };
 $("#pclose").onclick = () => { POD.pause(); save(); $("#player").classList.remove("on"); document.body.classList.remove("playing"); PCUR = null; planCheck(); };
 
 /* ================= reminders ================= */

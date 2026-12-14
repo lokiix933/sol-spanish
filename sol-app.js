@@ -19,8 +19,9 @@ const blank = () => ({xp:0, days:{}, done:{}, miss:[], cnt:{speak:0,read:0,write
   set:{goal:30, voiceMode:"natural", voice:"", rate:1, sound:true, unlock:false, newPerDay:15, dir:"es"}});
 let S;
 try {
-  const raw = JSON.parse(localStorage.getItem(KEY) || "{}"), b = blank();
-  S = Object.assign(b, raw); ["set","cnt","ui","input","deckOn"].forEach(k => S[k] = Object.assign(b[k], raw[k]||{}));
+  const raw = JSON.parse(localStorage.getItem(KEY) || "{}"), d = blank();   /* fill in any settings an older version didn't have */
+  S = Object.assign(blank(), raw); ["set","cnt","ui","input","deckOn","rem"].forEach(k => S[k] = Object.assign(d[k], raw[k]||{}));
+  if (!(+S.set.newPerDay > 0)) S.set.newPerDay = 15; if (!["es","en","both"].includes(S.set.dir)) S.set.dir = "es";
   if (raw.srs) { /* migrate v1 review words into the new card system */
     Object.entries(raw.srs).forEach(([es,c]) => { if (!S.lw.some(x=>x[0]===es)) S.lw.push([es, c.en, c.u]); if (c.box>0) S.cards["lesson:"+es] = {q:2, ivl:[0,1,2,4,8,16,32,64][c.box]||1, ease:2.5, due:Date.parse(c.due)||Date.now(), step:0, lapses:0, reps:c.box}; });
     delete S.srs;

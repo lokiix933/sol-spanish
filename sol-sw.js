@@ -1,5 +1,5 @@
 /* Sol Spanish offline support + daily reminders. The app works without internet; videos, podcasts and natural voice clips need it. */
-const CACHE = "sol-v5";
+const CACHE = "sol-v6";
 const SHELL = ["spanish-app.html", "spanish-content.js", "sol-library.js", "sol-app.js", "sol-manifest.webmanifest", "sol-icon-192.png", "sol-icon-512.png", "sol-icon-180.png"];
 
 self.addEventListener("install", e => {

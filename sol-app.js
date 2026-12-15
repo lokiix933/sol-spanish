@@ -18,18 +18,26 @@ const blank = () => ({xp:0, days:{}, done:{}, miss:[], cnt:{speak:0,read:0,write
   input:{listen:0, read:0}, ui:{read:"stories", listen:"pods"}, rem:{},
   set:{goal:30, voiceMode:"natural", voice:"", rate:1, sound:true, unlock:false, newPerDay:15, dir:"es"}});
 let S;
-try {
-  const raw = JSON.parse(localStorage.getItem(KEY) || "{}"), d = blank();   /* fill in any settings an older version didn't have */
-  S = Object.assign(blank(), raw); ["set","cnt","ui","input","deckOn","rem"].forEach(k => S[k] = Object.assign(d[k], raw[k]||{}));
-  if (!(+S.set.newPerDay > 0)) S.set.newPerDay = 15; if (!["es","en","both"].includes(S.set.dir)) S.set.dir = "es";
-  if (raw.srs) { /* migrate v1 review words into the new card system */
-    Object.entries(raw.srs).forEach(([es,c]) => { if (!S.lw.some(x=>x[0]===es)) S.lw.push([es, c.en, c.u]); if (c.box>0) S.cards["lesson:"+es] = {q:2, ivl:[0,1,2,4,8,16,32,64][c.box]||1, ease:2.5, due:Date.parse(c.due)||Date.now(), step:0, lapses:0, reps:c.box}; });
-    delete S.srs;
+let NOSAVE = false;   /* set while a restore reloads the page, so the old progress isn't written back over it */
+function loadState(rawText){
+  let raw; try { raw = JSON.parse(rawText || "{}"); } catch(e) { raw = null; }
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) { if (rawText) try { localStorage.setItem(KEY+"-bad", rawText); } catch(e) {} return blank(); }
+  const d = blank(), s = Object.assign(blank(), raw);   /* fill in anything an older version didn't have */
+  Object.keys(d).forEach(k => { if (s[k] == null || typeof s[k] !== typeof d[k] || Array.isArray(s[k]) !== Array.isArray(d[k])) s[k] = d[k]; });
+  ["set","cnt","ui","input","deckOn","rem"].forEach(k => s[k] = Object.assign(d[k], raw[k] && typeof raw[k]==="object" ? raw[k] : {}));
+  if (!(+s.set.newPerDay > 0)) s.set.newPerDay = 15; if (!["es","en","both"].includes(s.set.dir)) s.set.dir = "es";
+  s.set.goal = [10,20,30,50,80].reduce((a,b) => Math.abs(b-(+s.set.goal||30)) < Math.abs(a-(+s.set.goal||30)) ? b : a);
+  s.set.rate = [.8,1,1.15].reduce((a,b) => Math.abs(b-(+s.set.rate||1)) < Math.abs(a-(+s.set.rate||1)) ? b : a);
+  if (raw.srs && typeof raw.srs === "object") { /* migrate v1 review words into the new card system */
+    Object.entries(raw.srs).forEach(([es,c]) => { try { if (!c) return; if (!s.lw.some(x=>x[0]===es)) s.lw.push([es, c.en, c.u]); if (c.box>0) s.cards["lesson:"+es] = {q:2, ivl:[0,1,2,4,8,16,32,64][Math.min(7,c.box)]||1, ease:2.5, due:Date.parse(c.due)||Date.now(), step:0, lapses:0, reps:c.box}; } catch(e) {} });
   }
-  if (S.set.voice && !raw.set?.voiceMode) S.set.voiceMode = "natural";
-} catch(e) { S = blank(); }
-const save = () => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} };
-const lg = () => (S.log[today()] ||= {l:0, c:0, in:0, sp:0, nw:0, bonus:0});
+  delete s.srs;
+  if (s.set.voice && !raw.set?.voiceMode) s.set.voiceMode = "natural";
+  return s;
+}
+try { S = loadState(localStorage.getItem(KEY)); } catch(e) { try { localStorage.setItem(KEY+"-bad", localStorage.getItem(KEY)); } catch(_) {} S = blank(); }
+const save = () => { if (NOSAVE) return; try { localStorage.setItem(KEY, JSON.stringify(S)); } catch(e) {} };
+const lg = () => { const o = S.log[today()] ||= {}; ["l","c","in","sp","nw","bonus"].forEach(k => { if (typeof o[k] !== "number" || !isFinite(o[k])) o[k] = 0; }); return o; };
 
 /* ================= helpers ================= */
 const $ = s => document.querySelector(s);
@@ -47,16 +55,26 @@ const icon = (id, cls="i") => `<svg class="${cls}" viewBox="0 0 24 24"><use href
 const sol = (cls="mascot") => `<svg class="${cls}" viewBox="0 0 100 100"><use href="#sol"/></svg>`;
 const LBL = /^[A-ZÁÉÍÓÚÑ][A-Za-z0-9_áéíóúñ]+: /;
 function lev(a,b){const m=a.length,n=b.length;if(Math.abs(m-n)>2)return 9;let p=[...Array(n+1).keys()];for(let i=1;i<=m;i++){const c=[i];for(let j=1;j<=n;j++)c[j]=Math.min(p[j]+1,c[j-1]+1,p[j-1]+(a[i-1]===b[j-1]?0:1));p=c;}return p[n];}
+const pronOK = (a,b) => { const p = norm(a).match(PRON), q = norm(b).match(PRON); return !p || !q || p[1]===q[1]; };
+function endingSwap(x, y){   /* habla/hablo, español/española: a wrong ending, not a typo */
+  const X = x.split(" "), Y = y.split(" "); if (X.length !== Y.length) return false;
+  const d = X.map((w,i)=>[w,Y[i]]).filter(([p,q])=>p!==q); if (d.length !== 1) return false; const [p,q] = d[0];
+  return p.length>1 && q.length>1 && (p.slice(0,-1)===q.slice(0,-1) || p===q.slice(0,-1) || q===p.slice(0,-1));
+}
 function grade(input, accepted){
   const a = core(input); if (!a) return {ok:false};
+  accepted = accepted.filter(t => pronOK(input, t)); if (!accepted.length) return {ok:false};
   for (const t of accepted) if (core(t) === a) return {ok:true};
   for (const t of accepted) if (strip(core(t)) === strip(a)) return {ok:true, note:"Watch the accents: <b>"+esc(t)+"</b>"};
-  for (const t of accepted) { const x=strip(core(t)), y=strip(a); if (x.length>5 && lev(x,y)<=1) return {ok:true, note:"Small typo. It's <b>"+esc(t)+"</b>"}; }
+  for (const t of accepted) { const x=strip(core(t)), y=strip(a); if (x.length>5 && lev(x,y)<=1 && !endingSwap(x,y)) return {ok:true, note:"Small typo. It's <b>"+esc(t)+"</b>"}; }
   return {ok:false};
 }
 const toks = s => first(s).replace(/[¿?¡!.,;:"“”«»…]/g,"").split(/\s+/).filter(Boolean);
 const fmtMin = m => m >= 60 ? Math.floor(m/60)+"h "+Math.round(m%60)+"m" : Math.round(m)+" min";
-function toast(t){ const el=$("#toast"); el.innerHTML = icon("star")+esc(t); el.classList.add("on"); clearTimeout(el._t); el._t=setTimeout(()=>el.classList.remove("on"),2200); }
+const TQ = [];
+function toast(t){ if (TQ.length && TQ[TQ.length-1]===t) return; TQ.push(t); if (TQ.length > 4) TQ.splice(1,1); if (TQ.length===1) toastNext(); }
+function toastNext(){ const el=$("#toast"), t = TQ[0]; if (t==null) return; el.innerHTML = icon("star")+esc(t); el.classList.add("on");
+  setTimeout(()=>{ el.classList.remove("on"); setTimeout(()=>{ TQ.shift(); toastNext(); }, 320); }, TQ.length>1 ? 1600 : 2200); }
 
 /* ================= voice: natural neural clips, device voice fallback ================= */
 const AIDX = new Set();
@@ -72,16 +90,16 @@ function devVoice(){
   const es = voices.filter(v => /es[-_]ES/i.test(v.lang));
   return es.find(v => /premium|enhanced|mónica|monica|google/i.test(v.name)) || es[0] || voices[0];
 }
-function stopVoice(){ try { VA.pause(); VA.onended = null; } catch(e) {} try { speechSynthesis.cancel(); } catch(e) {} }
+function stopVoice(){ VA._tok = (VA._tok||0)+1; try { VA.pause(); VA.onended = null; } catch(e) {} try { speechSynthesis.cancel(); } catch(e) {} }
 function say(t, slow, onend){
-  stopVoice(); if (!t) return;
-  const h = fnv64(akey(t));
+  stopVoice(); if (!t) return; if (PCUR && !POD.paused) POD.pause();
+  const h = fnv64(akey(t)), tok = VA._tok;
   if (S.set.voiceMode !== "device" && AIDX.has(h)) {
     const rate = (slow ? .7 : 1) * S.set.rate;   /* a new src resets playbackRate to defaultPlaybackRate, so set both and re-apply once playing */
     VA.defaultPlaybackRate = rate; VA.src = "sol-audio/"+h+".mp3"; VA.playbackRate = rate; VA.preservesPitch = VA.webkitPreservesPitch = true;
     VA.onplaying = () => { if (VA.playbackRate !== rate) VA.playbackRate = rate; };
     VA.onended = () => onend && onend();
-    VA.play().catch(() => tts(t, slow, onend)); return;
+    VA.play().catch(e => { if (VA._tok === tok && e?.name !== "AbortError") tts(t, slow, onend); }); return;
   }
   tts(t, slow, onend);
 }
@@ -185,7 +203,7 @@ const PLAN = [
   {id:"lesson", t:"Do one lesson", m:10, done:()=>lg().l>=1, go:()=>{ const c=current(); if (c) startLesson(c[0], NODES[c[1]].k); }},
   {id:"flashcards", t:"Review your flashcards", m:10, done:()=>lg().c>=10 || (lg().c>0 && queueCounts(activeDecks()).total===0), go:()=>study(activeDecks())},
   {id:"input", t:"Listen or read for 15 minutes", m:15, done:()=>lg().in>=15, go:()=>show(lg().in%2? "listen":"read")},
-  {id:"shadowing", t:"Speak: shadow or do 5 speaking reps", m:5, done:()=>lg().sp>=5, go:()=>{ const c=current(); startLesson(c?c[0]:START, "speak"); }}];
+  {id:"shadowing", t:"Speak: shadow or do 5 speaking reps", m:5, done:()=>lg().sp>=5, go:()=>{ const c=current(), all = [...Array(U.length).keys()].reverse(), u = [c?c[0]:-1, ...all].find(x => x>=0 && unlocked(x,2)); if (u==null) { const k=c||[START,0]; toast("Unlock a Speak lesson first"); startLesson(k[0], NODES[k[1]].k); return; } startLesson(u, "speak"); }}];
 PLAN.forEach(p => { const r = (TIPS.plan||[]).find(x=>x.id===p.id); p.why = r ? r.why : ""; });
 function planCheck(){
   const L = lg(); if (!L.bonus && PLAN.every(p=>p.done())) { L.bonus = 1; save(); addXP(20); setTimeout(()=>{ toast("Daily plan complete! +20 XP"); sfx("done"); confetti(); checkAch(); }, 1200); }
@@ -217,7 +235,7 @@ function queueCounts(ids){
   n = Math.min(n, newLeft); return {n, l, r, total:n+l+r};
 }
 function ivlLabel(ms){ if (ms < 3600e3) return Math.max(1,Math.round(ms/MIN))+"m"; if (ms < DAY) return Math.round(ms/3600e3)+"h"; const d = ms/DAY; return d < 30 ? Math.round(d)+"d" : d < 365 ? (d/30).toFixed(1).replace(".0","")+"mo" : (d/365).toFixed(1)+"y"; }
-function nextState(st, r){   // r: 0 again, 1 hard, 2 good, 3 easy → returns new state
+function nextState(st, r, fz = Math.random()){   // r: 0 again, 1 hard, 2 good, 3 easy → returns new state
   const now = Date.now(); st = st ? {...st} : {q:0, ivl:0, ease:2.5, step:0, lapses:0, reps:0, due:now};
   st.reps++;
   if (st.q === 0 || st.q === 1) {               // new / learning
@@ -235,21 +253,22 @@ function nextState(st, r){   // r: 0 again, 1 hard, 2 good, 3 easy → returns n
       if (r === 1) { st.ivl = Math.max(st.ivl+1, st.ivl*1.2); st.ease = Math.max(1.3, st.ease-.15); }
       if (r === 2) st.ivl = Math.max(st.ivl+1, st.ivl*st.ease);
       if (r === 3) { st.ivl = Math.max(st.ivl+2, st.ivl*st.ease*1.3); st.ease += .15; }
-      st.ivl = Math.round(st.ivl * (1 + (Math.random()-.5)*.08));
+      st.ivl = Math.round(st.ivl * (1 + (fz-.5)*.08));
       st.due = now + st.ivl*DAY;
     }
   }
   return st;
 }
-function preview(st, r){ const n = nextState(st, r); n.reps--; return ivlLabel(n.due - Date.now()); }
+function preview(st, r, fz){ const n = nextState(st, r, fz); n.reps--; return ivlLabel(n.due - Date.now()); }
 function study(ids, title){
   if (!ids.length) { toast("Turn on at least one deck first"); return; }
   const now = Date.now(), eod = endOfDay(), all = ids.flatMap(id => deckCards(deckById(id)||{cards:[]}));
   const newLeft = Math.max(0, S.set.newPerDay + (lg().xn||0) - lg().nw);
-  let fresh = all.filter(c => !S.cards[c.id]).slice(0, newLeft);
+  let fresh = all.filter(c => !S.cards[c.id]).slice(0, newLeft); fresh = [...fresh.filter(c=>!c.rev), ...fresh.filter(c=>c.rev)];   /* don't show a word and its reverse back to back */
   const rev = shuffle(all.filter(c => S.cards[c.id] && S.cards[c.id].q===2 && S.cards[c.id].due <= eod));
   const lrn = () => all.filter(c => S.cards[c.id] && (S.cards[c.id].q===1||S.cards[c.id].q===3));
-  let done = 0, flip = false, card = null, again = 0; const t0 = Date.now();
+  let done = 0, flip = false, card = null, again = 0, paid = 0, fz = .5; const t0 = Date.now();
+  const pay = () => { const n = done - paid; if (n <= 0) return 0; paid = done; const xp = Math.max(2, Math.round(n/2)); addXP(xp); S.cnt.review += n; save(); checkAch(); planCheck(); return xp; };
   const nextCard = () => {
     const n = Date.now(), L = lrn().sort((a,b)=>S.cards[a.id].due - S.cards[b.id].due);
     if (L.length && S.cards[L[0].id].due <= n) return L[0];
@@ -260,12 +279,12 @@ function study(ids, title){
   };
   openOv(title || "Flashcards", "");
   const draw = () => {
-    card = nextCard(); flip = false;
+    card = nextCard(); flip = false; fz = Math.random();
     const box = $("#ovb .in");
     if (!card) {
-      const xp = Math.max(2, Math.round(done/2)); if (done) { addXP(xp); S.cnt.review += done; save(); checkAch(); planCheck(); sfx("done"); confetti(); }
+      pay(); const xp = Math.max(2, Math.round(done/2)); if (done) { sfx("done"); confetti(); }
       const unseen = all.filter(c => !S.cards[c.id]).length, later = lrn().length;
-      box.innerHTML = `<div class="done-screen">${sol("m")}<h1>${done?"¡Hecho!":"All caught up"}</h1><p class="muted" style="font-weight:700">${done?`${done} reviews in ${Math.max(1,Math.round((Date.now()-t0)/60000))} min · +${xp} XP`:`You've done today's ${S.set.newPerDay + (lg().xn||0)} new cards and nothing is due for review yet.`}</p>
+      box.innerHTML = `<div class="done-screen">${sol("m")}<h1>${done?"¡Hecho!":"All caught up"}</h1><p class="muted" style="font-weight:700">${done?`${done} review${done>1?"s":""} in ${Math.max(1,Math.round((Date.now()-t0)/60000))} min · +${xp} XP`:unseenAll(all)&&lg().nw?`You've done today's ${lg().nw} new cards and nothing is due for review yet.`:unseenAll(all)?`Nothing is due for review right now.`:`You've seen every card in ${ids.length>1?"these decks":"this deck"} and nothing is due yet.`}</p>
         ${done?`<p class="muted">Retention this session: ${Math.round(100*(done-again)/done)}%</p>`:""}
         ${later?`<p class="muted">${later} card${later>1?"s are":" is"} still being learned and will come back in a few minutes.</p>`:""}
         <div class="row" style="justify-content:center">${unseen?`<button class="btn blue" id="fcmore">Learn 10 more new cards</button>`:""}<button class="btn ${unseen?"ghost":""}" id="fcend">Done</button></div></div>`;
@@ -280,7 +299,7 @@ function study(ids, title){
         ${card.ex?`<div class="exs">${esc(card.ex)} <button class="say" style="width:34px;height:34px;vertical-align:middle" data-say="${esc(card.ex)}" aria-label="Play example">${icon("spk")}</button></div><div class="exe">${esc(card.exEn)}</div>`:""}</div>
         <div class="muted" id="hint" style="font-weight:700;margin-top:10px">Try to recall it, then tap to show</div></div>
       <div id="rb"></div>
-      <p class="muted" style="text-align:center;font-size:14px">Keys: space to show, then 1–4</p>`;
+      ${matchMedia("(hover:hover)").matches?`<p class="muted" style="text-align:center;font-size:14px">Keys: space to show, then 1–4</p>`:""}`;
     if (!card.rev) say(card.es);
     $("#fc").onclick = e => { if (e.target.closest(".say")) return; show2(); };
   };
@@ -288,14 +307,15 @@ function study(ids, title){
     if (flip) return; flip = true; sfx("flip");
     $("#back").hidden = false; $("#hint").hidden = true; if (card.rev) say(card.es);
     const st = S.cards[card.id];
-    $("#rb").innerHTML = `<div class="rate">${[["a","Again"],["h","Hard"],["g","Good"],["e","Easy"]].map(([k,n],i)=>`<button class="${k}" data-r="${i}">${n}<small>${preview(st,i)}</small></button>`).join("")}</div>`;
+    $("#rb").innerHTML = `<div class="rate">${[["a","Again"],["h","Hard"],["g","Good"],["e","Easy"]].map(([k,n],i)=>`<button class="${k}" data-r="${i}">${n}<small>${preview(st,i,fz)}</small></button>`).join("")}</div>`;
     $("#rb").onclick = e => { const b = e.target.closest("[data-r]"); if (b) rate(+b.dataset.r); };
   };
   const rate = r => {
     if (!S.cards[card.id]) lg().nw++;
-    S.cards[card.id] = nextState(S.cards[card.id], r); done++; lg().c++; if (r===0) again++;
+    S.cards[card.id] = nextState(S.cards[card.id], r, fz); done++; lg().c++; if (r===0) again++;
     save(); sfx(r===0 ? "tap" : "coin"); draw();
   };
+  OV.onclose = pay;
   OV.key = e => { if (e.key===" " || e.key==="Enter") { e.preventDefault(); flip ? rate(2) : show2(); } else if (flip && /^[1-4]$/.test(e.key)) rate(+e.key-1); };
   draw();
 }
@@ -307,7 +327,8 @@ const allEnToks = u => U[u].sents.flatMap(s => toks(s[1]));
 const allEsToks = u => U[u].sents.flatMap(s => toks(s[0]));
 const distract = (pool, ans, n) => pick([...new Set(pool.filter(w => !ans.map(x=>x.toLowerCase()).includes(w.toLowerCase())))], n);
 function exMC(u, vi, dir){
-  const v = U[u].vocab[vi], others = pick(U[u].vocab.filter((_,i)=>i!==vi),3);
+  const cw = e => new Set(strip(e.toLowerCase()).split(/[^a-z]+/).filter(w => w.length>3 && !/^(something|someone)$/.test(w)));
+  const v = U[u].vocab[vi], mine = cw(v[1]), others = pick(U[u].vocab.filter((o,i)=>i!==vi && ![...cw(o[1])].some(w=>mine.has(w))),3);   /* no near-synonyms as wrong answers */
   if (dir === "es") return {t:"mc", u, m:{u,v:vi}, h:"What does this mean?", audio:v[0], show:v[0], opts:shuffle([v[1],...others.map(o=>o[1])]), a:v[1]};
   return {t:"mc", u, m:{u,v:vi}, h:`How do you say “${v[1]}”?`, opts:shuffle([v[0],...others.map(o=>o[0])]), a:v[0], speakOpts:true};
 }
@@ -341,7 +362,7 @@ const BUILD = {
   read(u){
     const R = U[u].reading, q = [{t:"passage", u, R}];
     R.qs.forEach(([h,opts,a]) => q.push({t:"mc", u, h, R, opts:shuffle(opts), a:opts[a]}));
-    pick(R.lines.filter(l => l[0].split(" ").length <= 10 && !LBL.test(l[0])),2).forEach(l => { const ans = toks(l[1]); q.push({t:"tiles", u, h:"Translate this line", show:l[0], audio:l[0], tiles:shuffle([...ans,...distract(allEnToks(u),ans,3)]), acc:[l[1]], es:false}); });
+    pick(R.lines.filter(l => l[0].replace(LBL,"").split(" ").length <= 12 && l[1].replace(LBL,"").split(" ").length <= 12),2).forEach(l => { const es = l[0].replace(LBL,""), ans = toks(l[1].replace(LBL,"")); q.push({t:"tiles", u, h:"Translate this line", show:es, audio:l[0], tiles:shuffle([...ans,...distract(allEnToks(u),ans,3)]), acc:[l[1].replace(LBL,"")], es:false}); });
     return q;
   },
   write(u){ const Sn = shuffle(idx(U[u].sents)), C = shuffle(idx(U[u].cloze)); return [exType(u,Sn[0]), exType(u,Sn[1]), {t:"clozetype", u, m:{u,c:C[0]}, h:"Type the missing word", c:U[u].cloze[C[0]]}, exType(u,Sn[2]), {t:"free", u, W:U[u].write}]; },
@@ -366,11 +387,11 @@ const setFoot = (mode, html) => { $("#lfoot").className = mode||""; $("#fb").inn
 const setGo = (label, enabled, cls) => { const b=$("#go"); b.textContent=label; b.disabled=!enabled; b.className="btn "+(cls||""); };
 function bar(){ $("#bar i").style.width = (100*L.i/L.queue.length)+"%"; $("#combo").innerHTML = L.combo>=3 ? `<span class="popin" style="display:inline-flex;align-items:center;gap:2px">${icon("flame")}${L.combo}</span>` : ""; }
 function render(){
-  bar(); const q = Q(); L.state="ask"; L.ready=false; L.val=null; setFoot(""); $("#skip").hidden = true;
+  bar(); const q = Q(); L.state="ask"; L.ready=false; L.val=null; L.spTry=0; setFoot(""); $("#skip").hidden = true;
   const el = $("#q"); el.innerHTML = ""; $("#lbody").scrollTop = 0;
   R[q.t](q, el);
   if (["teach","word","passage","video"].includes(q.t)) setGo(q.t==="video"?"I've watched it":"Continue", q.t!=="video" || L.watchOK, "");
-  else setGo("Check", false);
+  else setGo("Check", !!L.ready);
 }
 const ready = v => { L.ready = v; if (L.state==="ask") $("#go").disabled = !v; };
 const sayBtns = t => `<button class="say" data-say="${esc(t)}" aria-label="Play audio">${icon("spk")}</button><button class="say slow" data-slow="${esc(t)}" aria-label="Play slowly">${icon("turtle")}</button>`;
@@ -380,7 +401,7 @@ function wordGloss(k){
     U.forEach(un => un.vocab.forEach(([es,en]) => add(es,en))); DECKS.forEach(d => d.cards.forEach(c => add(c[0], c[1]))); }
   return GL[k] || VG[k];
 }
-function glossify(s, extra){ let n = 0; return esc(s).split(/(\s+)/).map(w => { const k = norm(w.replace(/&#39;|&quot;|&amp;|&lt;|&gt;/g,"")); if (!k) return w; const g = (extra && extra[k]) || wordGloss(k); if (n++ > 0 && !g && /^[^a-záéíóúñü]*[A-ZÁÉÍÓÚÑ]/.test(w)) return w; return `<span class="w${extra&&extra[k]?" k":""}" data-w="${esc(k)}"${g?` data-g="${esc(g)}"`:""}>${w}</span>`; }).join(""); }
+function glossify(s, extra){ let n = 0, prev = ""; const lab = LBL.test(s); return esc(s).split(/(\s+)/).map(w => { const k = norm(w.replace(/&#39;|&quot;|&amp;|&lt;|&gt;/g,"")); if (!k) { if (w.trim()) prev = w; return w; } const g = (extra && extra[k]) || wordGloss(k), i = n++, starts = i === 0 || /[.!?…:](&quot;|&#39;|»|”)?$/.test(prev); prev = w; if (i === 0 && lab) return w; if (!starts && !g && /^[^a-záéíóúñü]*[A-ZÁÉÍÓÚÑ]/.test(w)) return w; return `<span class="w${extra&&extra[k]?" k":""}" data-w="${esc(k)}"${g?` data-g="${esc(g)}"`:""}>${w}</span>`; }).join(""); }
 const R = {
   teach(q, el){
     const c = q.card;
@@ -456,7 +477,7 @@ const R = {
   }
 };
 function teachHTML(c, playable){
-  return `<div class="teach"><p>${c.p}</p>${c.tbl ? `<div class="scroll"><table>${c.tbl.map(r=>`<tr>${r.map(x=>`<td>${x && playable && /[a-záéíóúñ]/i.test(x) ? `<span data-say="${esc(x)}" style="cursor:pointer">${esc(x)}</span>` : esc(x)}</td>`).join("")}</tr>`).join("")}</table></div>` : ""}
+  return `<div class="teach"><p>${c.p}</p>${c.tbl ? `<div class="scroll"><table>${c.tbl.map(r=>`<tr>${r.map(x=>`<td>${x && playable && /[a-záéíóúñ]/i.test(x) && !/^(I|you|he \/ she|she|it|we|they|you all|masculine|feminine|singular|plural|m|f)\b/i.test(x) ? `<span data-say="${esc(x)}" style="cursor:pointer">${esc(x)}</span>` : esc(x)}</td>`).join("")}</tr>`).join("")}</table></div>` : ""}
     ${(c.ex||[]).map(([es,en])=>`<div class="ex"><button class="say" data-say="${esc(es)}" aria-label="Play">${icon("spk")}</button><div><b>${esc(es)}</b><br><span>${esc(en)}</span></div></div>`).join("")}</div>`;
 }
 function passageHTML(Rd, full){
@@ -472,7 +493,7 @@ const TIPS_W = [
   [/\b(Lunes|Martes|Miércoles|Jueves|Viernes|Sábado|Domingo|Enero|Febrero|Marzo|Abril|Mayo|Junio|Julio|Agosto|Septiembre|Octubre|Noviembre|Diciembre)\b/, (m,t)=> t.indexOf(m[0])>0 && !/[.!?]\s*$/.test(t.slice(0,t.indexOf(m[0]))) ? `Days and months are lower case: <b>${m[0].toLowerCase()}</b>` : null],
   [/\b(Inglés|Inglesa|Español|Española|Escocés|Británico|Británica|Galés|Irlandés)\b/, (m,t)=> t.indexOf(m[0])>0 && !/[.!?]\s*$/.test(t.slice(0,t.indexOf(m[0]))) ? `Nationalities are lower case: <b>${m[0].toLowerCase()}</b>` : null],
   [/\b(soy|eres|es|somos|son) (muy |un poco )?(cansad|enferm|enfadad|ocupad|nervios)/i, m=>`Feelings and states use <b>estar</b>: try <b>estoy</b> / <b>está</b> instead of <b>${m[1]}</b>`],
-  [/\b(estoy|estás|está|estamos|están) (de [A-Z]|inglés|inglesa|español|española|estudiante|profesor)/i, ()=>`Origin, nationality and jobs use <b>ser</b>: <b>soy</b>, <b>es</b>…`],
+  [/\b([Ee]stoy|[Ee]stás|[Ee]stá|[Ee]stamos|[Ee]stán) (de [A-ZÁÉÍÓÚ]|[Ii]nglés|[Ii]nglesa|[Ee]spañol|[Ee]spañola|[Ee]studiante|[Pp]rofesor)/, ()=>`Origin, nationality and jobs use <b>ser</b>: <b>soy</b>, <b>es</b>…`],
   [/\bsoy \d+|\bsoy (diecio|diecis|diecin|veinte|veinti|treinta|cuarenta)/i, ()=>`Age uses <b>tener</b>: <b>Tengo … años</b>`],
   [/\byo gusta\b|\byo gusto\b|\bme gusto\b/i, ()=>`It's <b>me gusta</b> (it pleases me), not ‘yo gusta’`],
   [/\bme gusta (los|las)\b/i, ()=>`With plural things use <b>me gustan</b>`],
@@ -513,10 +534,10 @@ function check(){
   switch (q.t) {
     case "mc": case "cloze": ok = L.val===q.a; ans = q.t==="cloze" ? q.c.replace("___", q.a) : q.a; break;
     case "clozetype": { const g = grade(L.val, [q.c[1]]); ok=g.ok; msg=g.note||""; ans = q.c[0].replace("___", q.c[1]); break; }
-    case "tiles": { const g = grade(L.val, q.acc); ok = g.ok && (!g.note || !q.es); ans = q.acc[0]; if (q.en) msg = "Meaning: "+esc(q.en); break; }
+    case "tiles": { const g = grade(L.val, q.acc); ok = g.ok && (!g.note || /accents/.test(g.note)); ans = q.acc[0]; if (q.en) msg = "Meaning: "+esc(q.en); break; }
     case "type": { const g = grade(L.val, q.acc); ok=g.ok; msg=g.note||(q.en?"Meaning: "+esc(q.en):""); ans = q.acc[0]; break; }
     case "match": ok = L.matchErr===0; msg = ok?"":"You got there in the end."; break;
-    case "speak": ok = L.val==="self" || L.val>=.7; ans = q.target; if (L.val!=="self" && !ok) msg = "Listen again and try once more."; break;
+    case "speak": ok = L.val==="self" || L.val>=.7; ans = q.target; if (L.val!=="self" && !ok) msg = "Practise this one again later."; break;
     case "free": {
       const r = freeCheck(q.W, L.val||"");
       $("#wfb").innerHTML = (r.tips.length?`<div class="card" style="margin-top:14px"><h3>Tips</h3>${r.tips.map(t=>`<p style="margin:4px 0">• ${t}</p>`).join("")}</div>`:"") + `<div class="model"><b>Example answer</b><br>${esc(q.W.model)} <button class="say" style="width:36px;height:36px;vertical-align:middle" data-say="${esc(q.W.model)}">${icon("spk")}</button></div>`;
@@ -538,11 +559,11 @@ function check(){
     if (!["match","free","speak"].includes(q.t) && !q.retry) L.queue.push(Object.assign({}, q, {retry:true}));
     if (q.t==="speak") $("#skip").hidden=false;
   }
-  if (["tiles","type","clozetype"].includes(q.t) && ans) setTimeout(()=>say(ans),250);
+  if (["tiles","type","clozetype"].includes(q.t) && ans) { const sp = q.t==="tiles" && !q.es ? q.audio : ans; if (sp) setTimeout(()=>say(sp),250); }
   L.state = "fb"; bar();
 }
 function next(){ L.i++; if (L.i >= L.queue.length) return finish(); render(); }
-$("#go").onclick = () => { if (!L) return; if (L.state==="end") { closeLesson(); return; } const q = Q(); if (L.state==="fb" || L.state==="free-skip" || ["teach","word","passage","video"].includes(q.t)) { next(); return; } if (L.ready) check(); };
+$("#go").onclick = () => { if (!L) return; if (L.state==="end") { closeLesson(); return; } const q = Q(); if (L.state==="free-skip") { L.graded++; L.wrong++; } if (L.state==="fb" || L.state==="free-skip" || ["teach","word","passage","video"].includes(q.t)) { next(); return; } if (L.ready) check(); };
 $("#skip").onclick = () => { if (L) next(); };
 $("#quit").onclick = quit;
 function finish(){
@@ -573,10 +594,11 @@ function confetti(){
 }
 
 /* ================= overlay (stories, books, decks, study) ================= */
-const OV = {key:null, onclose:null};
-function openOv(title, right){ $("#ovt").textContent = title; $("#ovr").innerHTML = right||""; $("#ovb").innerHTML = `<div class="in"></div>`; $("#ov").classList.add("on"); document.body.style.overflow="hidden"; $("#ovb").scrollTop = 0; OV.key = null; return $("#ovb .in"); }
-function closeOv(){ const f = OV.onclose; OV.onclose = null; OV.key = null; stopVoice(); seqStop(); $("#ov").classList.remove("on"); document.body.style.overflow=""; $("#pop").style.display="none"; if (f) f(); show(tab); }
+const OV = {key:null, onclose:null, back:null, reopen:null};
+function openOv(title, right){ $("#ovt").textContent = title; $("#ovr").innerHTML = right||""; $("#ovb").innerHTML = `<div class="in"></div>`; $("#ov").classList.add("on"); document.body.classList.add("ovon"); document.body.style.overflow="hidden"; $("#ovb").scrollTop = 0; $("#ovb").classList.remove("rd"); OV.key = null; OV.onclose = OV.back = OV.reopen = null; return $("#ovb .in"); }
+function closeOv(){ const f = OV.onclose, b = OV.back; OV.onclose = OV.back = OV.reopen = null; OV.key = null; stopVoice(); seqStop(); $("#ov").classList.remove("on"); document.body.classList.remove("ovon"); document.body.style.overflow=""; $("#pop").style.display="none"; if (f) f(); show(tab); if (b) b(); }
 $("#ovx").onclick = closeOv;
+$("#ovb").addEventListener("scroll", () => { $("#pop").style.display = "none"; }, {passive:true});
 document.addEventListener("keydown", e => {
   if (e.target.tagName==="TEXTAREA" || e.target.tagName==="INPUT") return;
   if ($("#ov").classList.contains("on") && OV.key) { OV.key(e); return; }
@@ -616,7 +638,7 @@ function unitPath(u){
   return h + `</div></section>`;
 }
 const VIEWS = {
-  learn(el){
+  learn(el, noScroll){
     const cur = current(), xpT = S.days[today()]||0, c = queueCounts(activeDecks());
     const greet = S.cnt.lessons===0 ? "¡Hola! I'm Sol. Section 2 is a good place to start for you. Foundations is always open for review." : xpT>=S.set.goal ? "Daily goal done. ¡Fantástico!" : `${S.set.goal-xpT} XP to today's goal`;
     let h = `<div class="hero">${sol()}<div><h1>${cur?esc(U[cur[0]].title):"¡Lo has hecho todo!"}</h1><p>${greet}</p>
@@ -633,8 +655,8 @@ const VIEWS = {
     });
     h += `<details style="margin-top:20px"><summary>How to learn Spanish well (research)</summary>${(TIPS.tips||[]).map(t=>`<div class="tipc"><b>${esc(t.title)}</b>${esc(t.body)}<br><a href="${esc(t.url)}" target="_blank" rel="noopener">${esc(t.source)}</a></div>`).join("")}</details>`;
     el.innerHTML = h;
-    el.querySelectorAll("details.sec").forEach(d => d.addEventListener("toggle", () => { const si = +d.dataset.sec; if (si===0) { S.ui.found = d.open; save(); if (d.open && !d.querySelector(".unit")) VIEWS.learn(el); } }));
-    if (cur && cur[0]>START) setTimeout(() => { const n = el.querySelector(".node.cur"); if (n) n.scrollIntoView({block:"center"}); }, 60);
+    el.querySelectorAll("details.sec").forEach(d => d.addEventListener("toggle", () => { const si = +d.dataset.sec; if (si===0) { S.ui.found = d.open; save(); if (d.open && !d.querySelector(".unit")) VIEWS.learn(el, true); } }));
+    if (cur && !noScroll && (cur[0]>START || cur[1]>0 || S.ui.found)) setTimeout(() => { const n = el.querySelector(".node.cur"); if (n) n.scrollIntoView({block:"center"}); }, 60);
   },
   cards(el){
     const ids = activeDecks(), c = queueCounts(ids);
@@ -643,7 +665,7 @@ const VIEWS = {
       <p class="muted" style="font-weight:700">Switch decks on to include them in your daily study. Tap a deck to study it on its own or browse it.</p><div class="list">`;
     deckList().forEach((d,i) => {
       const k = queueCounts([d.id]), col = ["#e8452c","#3b6fe0","#2bb673","#c2368a","#f08c00","#7a4fd6","#0f9d8a","#d6336c","#1c7ed6","#b5651d","#5f3dc4","#2f9e44","#e67700","#0b7285","#a61e4d","#364fc7"][i%16];
-      const seen = d.cards.filter(c => S.cards[d.id+":"+c[0]]).length;
+      const seen = d.cards.filter(c => S.cards[d.id+":"+c[0]] || S.cards[d.id+":"+c[0]+":r"]).length;
       h += `<div class="li"><button class="ic" style="background:${col}" data-deck="${esc(d.id)}" aria-label="Open deck">${esc(d.title[0])}</button><button class="tx" style="text-align:left" data-deck="${esc(d.id)}"><b>${esc(d.title)}</b><small>${d.cards.length} cards · ${seen} seen · ${esc(d.level)}</small>
         <span class="cnt" style="font-size:13px"><span class="n">${k.n}</span><span class="l">${k.l}</span><span class="d">${k.r}</span></span></button><button class="tog ${S.deckOn[d.id]?"on":""}" data-on="${esc(d.id)}" aria-label="Include in daily study"></button></div>`;
     });
@@ -698,12 +720,12 @@ const VIEWS = {
   me(el){
     const days = [], start = new Date(); start.setDate(start.getDate()-27);
     for (let i=0;i<28;i++){ const x=new Date(start); x.setDate(start.getDate()+i); days.push(dstr(x)); }
-    const hrs = inputMin()/60, ms = [[50,"Following simple stories"],[150,"Understanding slow chats"],[300,"Following easy conversations"],[600,"Understanding most native speech slowly"],[1000,"Comfortable conversation"]], nx = ms.find(m=>hrs<m[0]) || ms[ms.length-1];
+    const hrs = inputMin()/60, ms = [[50,"Following simple stories"],[150,"Understanding slow chats"],[300,"Following easy conversations"],[600,"Understanding most native speech slowly"],[1000,"Comfortable conversation"]], nx = ms.find(m=>hrs<m[0]);
     const opts = voices.map(v=>`<option ${v.name===S.set.voice?"selected":""}>${esc(v.name)}</option>`).join("");
     const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
     el.innerHTML = `<div class="hero">${sol()}<div><h1>Your progress</h1><p>${unitsDone()} of ${U.length} units · ${Object.keys(S.done).length} lessons done</p></div></div>
       <div class="grid2"><div class="tile"><b>${streak()}</b><span>day streak</span></div><div class="tile"><b>${S.xp}</b><span>total XP</span></div><div class="tile"><b>${Object.keys(S.cards).length}</b><span>cards learning</span></div><div class="tile"><b>${fmtMin(inputMin())}</b><span>listening + reading</span></div></div>
-      <div class="card" style="margin-top:14px"><h3>Input hours</h3><p class="muted" style="margin:0 0 8px">Comprehensible-input learners track hours of real listening and reading. Next milestone: <b>${nx[0]} h</b>, ${esc(nx[1].toLowerCase())}.</p><div class="bar2"><i style="width:${Math.min(100,100*hrs/nx[0])}%"></i></div><p class="muted" style="font-size:13px;margin:6px 0 0">${fmtMin(S.input.listen)} listening · ${fmtMin(S.input.read)} reading. Milestones are rough guides from learners, not exact science.</p></div>
+      <div class="card" style="margin-top:14px"><h3>Input hours</h3><p class="muted" style="margin:0 0 8px">Comprehensible-input learners track hours of real listening and reading. ${nx?`Next milestone: <b>${nx[0]} h</b>, ${esc(nx[1].toLowerCase())}.`:`You've passed every milestone. ¡Enhorabuena!`}</p><div class="bar2"><i style="width:${nx?Math.min(100,100*hrs/nx[0]):100}%"></i></div><p class="muted" style="font-size:13px;margin:6px 0 0">${fmtMin(S.input.listen)} listening · ${fmtMin(S.input.read)} reading. Milestones are rough guides from learners, not exact science.</p></div>
       <div class="card"><h3>Last 4 weeks</h3><div class="cal">${days.map(x=>`<i class="${S.days[x]?"y":""} ${x===today()?"t":""}" title="${x}: ${S.days[x]||0} XP"></i>`).join("")}</div></div>
       <div class="card" id="remc"><h3>${icon("bell")} Daily reminder</h3>${reminderHTML(standalone)}</div>
       <div class="card"><h3>Achievements</h3>${ACH.map(([id,n,dsc])=>`<div class="ach ${S.ach[id]?"got":""}"><div class="badge">${icon("star")}</div><div><b>${esc(n)}</b><br><span class="muted">${esc(dsc)}${S.ach[id]?" · "+S.ach[id]:""}</span></div></div>`).join("")}</div>
@@ -725,7 +747,7 @@ const VIEWS = {
     $("#ss").onclick = () => { S.set.sound = !S.set.sound; save(); show("me"); sfx("ok"); };
     $("#su").onclick = () => { S.set.unlock = !S.set.unlock; save(); show("me"); };
     $("#bx").onclick = async () => { const t = JSON.stringify(S); try { await navigator.clipboard.writeText(t); toast("Backup copied. Paste it into Restore on your other device"); } catch(e) { $("#bbox").innerHTML = `<textarea rows="4" readonly>${esc(t)}</textarea>`; } };
-    $("#bi").onclick = () => { $("#bbox").innerHTML = `<textarea id="bt" rows="4" placeholder="Paste your backup here"></textarea><button class="btn sm" id="bok" style="margin-top:8px">Restore</button>`; $("#bok").onclick = () => { try { const o = JSON.parse($("#bt").value); if (typeof o.xp!=="number") throw 0; localStorage.setItem(KEY, JSON.stringify(o)); location.reload(); } catch(e) { toast("That backup didn't look right"); } }; };
+    $("#bi").onclick = () => { $("#bbox").innerHTML = `<textarea id="bt" rows="4" placeholder="Paste your backup here"></textarea><button class="btn sm" id="bok" style="margin-top:8px">Restore</button>`; $("#bok").onclick = () => { try { const o = JSON.parse($("#bt").value); if (!o || typeof o!=="object" || typeof o.xp!=="number") throw 0; const n = loadState(JSON.stringify(o)); NOSAVE = true; localStorage.setItem(KEY, JSON.stringify(n)); location.reload(); } catch(e) { toast("That backup didn't look right"); } }; };
     let arm = false; $("#rs").onclick = () => { if (!arm) { arm = true; $("#rs").textContent = "Tap again to confirm"; return; } S = blank(); save(); show("learn"); };
   }
 };
@@ -734,8 +756,8 @@ function bindSeg(el, name, rerender){ el.querySelectorAll(`[data-seg="${name}"] 
 /* ================= decks: browse + add ================= */
 function openDeck(id){
   const d = deckById(id); if (!d) return;
-  const box = openOv(d.title, ""), k = queueCounts([id]);
-  const rowsHTML = f => d.cards.filter(c => !f || strip(c[0]+" "+c[1]).toLowerCase().includes(strip(f).toLowerCase())).slice(0,400).map(c => { const st = S.cards[d.id+":"+c[0]];
+  const box = openOv(d.title, ""), k = queueCounts([id]); OV.reopen = () => openDeck(id);
+  const rowsHTML = f => d.cards.filter(c => !f || strip(c[0]+" "+c[1]).toLowerCase().includes(strip(f).toLowerCase())).slice(0,400).map(c => { const st = S.cards[d.id+":"+c[0]+(S.set.dir==="en"?":r":"")] || S.cards[d.id+":"+c[0]] || S.cards[d.id+":"+c[0]+":r"];
     const lab = !st ? `<span class="pill">new</span>` : st.q===2 ? `<span class="pill on">${ivlLabel(st.ivl*DAY)}</span>` : `<span class="pill" style="background:var(--bad);color:#fff">learning</span>`;
     return `<tr><td><span data-say="${esc(c[0])}" style="cursor:pointer">${esc(c[0])}</span>${c[2]?`<br><small class="muted" style="font-weight:600">${esc(c[2])}</small>`:""}</td><td>${esc(c[1])}</td><td>${lab}${d.id==="mine"?` <button class="btn ghost sm" style="min-height:28px;padding:0 8px" data-del="${esc(c[0])}">✕</button>`:""}</td></tr>`; }).join("");
   box.innerHTML = `<p class="muted" style="font-weight:700">${esc(d.desc)} · ${esc(d.level)}</p>
@@ -745,10 +767,13 @@ function openDeck(id){
   $("#dst").onclick = () => study([id], d.title);
   $("#dq").oninput = e => { $("#dt").innerHTML = rowsHTML(e.target.value); };
   if ($("#dadd")) $("#dadd").onclick = () => addCardForm();
-  box.onclick = e => { const b = e.target.closest("[data-del]"); if (!b) return; S.mine = S.mine.filter(c => c[0]!==b.dataset.del); delete S.cards["mine:"+b.dataset.del]; save(); openDeck("mine"); };
+  box.onclick = e => { const b = e.target.closest("[data-del]"); if (!b) return; if (!b.dataset.arm) { b.dataset.arm = 1; b.textContent = "Delete?"; return; } S.mine = S.mine.filter(c => c[0]!==b.dataset.del); delete S.cards["mine:"+b.dataset.del]; delete S.cards["mine:"+b.dataset.del+":r"]; save(); openDeck("mine"); };
 }
+const unseenAll = all => all.some(c => !S.cards[c.id]);
+const hasMine = es => S.mine.some(c => norm(c[0])===norm(es));
 function addCardForm(pre){
-  const box = openOv("Add a card", "");
+  const sv = OV.onclose, me = OV.reopen; if ($("#ov").classList.contains("on") && sv) sv();   /* save the story/chapter first, and come back to it after */
+  const box = openOv("Add a card", ""); OV.back = me;
   box.innerHTML = `<p class="muted">Add words you meet in stories, podcasts or real life. Cards with a real example sentence stick best.</p>
     <label><b>Spanish</b><input type="text" id="ces" value="${esc(pre?.es||"")}" lang="es" autocapitalize="off"></label>${accBar()}
     <label style="display:block;margin-top:12px"><b>English</b><input type="text" id="cen" value="${esc(pre?.en||"")}"></label>
@@ -757,14 +782,14 @@ function addCardForm(pre){
     <button class="btn" id="csave" style="margin-top:16px">Save card</button>`;
   bindAcc($("#ces"));
   $("#csave").onclick = () => { const es = $("#ces").value.trim(), en = $("#cen").value.trim(); if (!es || !en) { toast("Add the Spanish and English"); return; }
-    if (S.mine.some(c=>c[0]===es)) { toast("You already have that card"); return; }
+    if (hasMine(es)) { toast("You already have that card"); return; }
     S.mine.push([es, en, $("#cex").value.trim(), $("#cexe").value.trim()]); S.deckOn.mine = true; save(); sfx("coin"); toast("Card added to My cards"); checkAch(); closeOv(); };
 }
 
 /* ================= stories ================= */
 function openStory(id){
   const s = STORIES.find(x=>x.id===id); if (!s) return;
-  const box = openOv(s.title, ""); let slow = false, shadow = false;
+  const box = openOv(s.title, ""); OV.reopen = () => openStory(id); let slow = false, shadow = false;
   const words = s.lines.reduce((a,l)=>a+l[0].split(/\s+/).length,0), t0 = Date.now();
   box.innerHTML = `<div class="row"><span class="pill on">${esc(s.level)}</span><span class="muted" style="font-weight:700">${words} words · ~${Math.max(2,Math.round(words/90))} min</span></div>
     <div class="tipc" style="margin-top:12px"><b>Before you read</b>${esc(s.before)}</div>
@@ -784,7 +809,7 @@ function openStory(id){
   box.querySelector(".story").onclick = e => { if (e.target.closest(".w")) return; const l = e.target.closest("[data-line]"); if (l) { seqStop(); say(l.dataset.line, slow); } };
   $("#sdone").onclick = () => {
     const score = Object.keys(ans).length ? Object.values(ans).filter(Boolean).length : null, first = !S.stories[s.id];
-    S.stories[s.id] = {d:today(), score}; S.notes["story:"+s.id] = $("#safter").value;
+    S.stories[s.id] = {d:today(), score: score ?? S.stories[s.id]?.score ?? null}; S.notes["story:"+s.id] = $("#safter").value;
     addInput("read", Math.max(2, Math.min(words/90, (Date.now()-t0)/60000)));
     if (first) { S.cnt.stories++; addXP(15); } else addXP(5);
     save(); sfx("done"); confetti(); toast(first?"Story finished! +15 XP":"+5 XP"); checkAch(); planCheck(); closeOv();
@@ -793,7 +818,7 @@ function openStory(id){
 }
 
 /* ================= textbooks ================= */
-const chapType = t => { t = strip(t.toLowerCase()); return /vocab/.test(t)?"vocab": /gramat|grammar|\d+\.\d+/.test(t)?"grammar": /pronun|sonido|vocal|abecedario|silab|acento|entonac/.test(t)?"pronunciation": /mosaico|cultur|cultural/.test(t)?"culture": /lectura|reading|leamos/.test(t)?"reading": /lesson|practica|actividad|ejercicio|repaso|review/.test(t)?"exercises":"intro"; };
+const chapType = t => { t = strip(t.toLowerCase()); return /vocab|cognado|numero/.test(t)?"vocab": /pronun|fonetic|sonido|vocal|abecedario|silab|acento|entonac|encadenamiento/.test(t)?"pronunciation": /gramat|grammar|\d+\.\d+|verbo|pronombre|articulo|adjetivo|interrogativ|estructura|conjuga|genero|posesi|saber y conocer|ser y|express how you are|reflexiv/.test(t)?"grammar": /mosaico|cultur|cultural/.test(t)?"culture": /lectura|reading|leamos/.test(t)?"reading": /lesson|practica|actividad|ejercicio|repaso|review|escritura|proyecto|project|self check/.test(t)?"exercises":"intro"; };
 function openBook(key){
   const b = BOOKS.find(x=>x.key===key); if (!b) return;
   const box = openOv(b.title, "");
@@ -807,8 +832,8 @@ function openBook(key){
 }
 function openChapter(b, part, link){
   const ch = part.chapters.find(c=>c.link===link), type = chapType(ch.title), t0 = Date.now();
-  openOv(ch.title, `<a class="btn ghost sm" href="${esc(link)}" target="_blank" rel="noopener">Open ↗</a>`);
-  $("#ovb").innerHTML = `<div class="reader"><iframe src="${esc(link)}" title="${esc(ch.title)}" referrerpolicy="no-referrer"></iframe>
+  openOv(ch.title, `<a class="btn ghost sm" href="${esc(link)}" target="_blank" rel="noopener">Open ↗</a>`); OV.reopen = () => openChapter(b, part, link); OV.back = () => openBook(b.key);
+  $("#ovb").classList.add("rd"); $("#ovb").innerHTML = `<div class="reader"><iframe src="${esc(link)}" title="${esc(ch.title)}" referrerpolicy="no-referrer"></iframe>
     <div class="guide" id="gd"><div class="row"><b style="flex:1">Study guide · ${type}</b><button class="btn ghost sm" id="gmin">Hide</button></div>
       <p style="margin:8px 0">${esc(GUIDE.chapterTips[type]||"")}</p>${part.plan?`<div class="tipc"><b>Plan for this part</b>${esc(part.plan)}</div>`:""}
       <textarea id="cnote" rows="3" placeholder="Your notes for this chapter">${esc(S.notes[link]||"")}</textarea>
@@ -822,19 +847,20 @@ function openChapter(b, part, link){
 /* ================= podcasts ================= */
 let PODS = null;
 function loadPods(){ if (PODS) return Promise.resolve(PODS); return fetch("sol-podcasts.json", {cache:"no-cache"}).then(r=>r.json()).then(p => PODS = p).catch(() => []); }
+const durMin = d => { const p = String(d).split(":").map(Number); if (p.some(isNaN)) return d; const sec = p.reduce((a,b)=>a*60+b,0); return Math.max(1,Math.round(sec/60))+" min"; };
 const fmtT = s => !isFinite(s) ? "0:00" : Math.floor(s/60)+":"+pad(Math.floor(s%60));
 function openPod(id){
   const p = PODS.find(x=>x.id===id); if (!p) return;
   const box = openOv(p.name, "");
   box.innerHTML = `<div class="row" style="align-items:flex-start"><img src="${esc(p.img)}" alt="" style="width:96px;height:96px;border-radius:16px"><div style="flex:1"><span class="pill on">${esc(p.level)}</span><p style="margin:6px 0 0;font-weight:700">${esc(p.blurb)}</p></div></div>
-    <div style="margin-top:14px">${p.eps.map((e,i)=>{ const st = S.pod[e.u]; return `<div class="ep"><button class="pb" data-ep="${i}" aria-label="Play episode">${icon("play")}</button><div style="flex:1;min-width:0"><b>${esc(e.t)}</b><small>${esc(e.d)}${e.dur?" · "+esc(/^\d+$/.test(e.dur)?Math.round(e.dur/60)+" min":e.dur):""}${st?.done?" · ✓ finished":st?.t?` · ${fmtT(st.t)} in`:""}</small>${e.s?`<p>${esc(e.s)}</p>`:""}</div></div>`; }).join("")}</div>`;
+    <div style="margin-top:14px">${p.eps.map((e,i)=>{ const st = S.pod[e.u]; return `<div class="ep"><button class="pb" data-ep="${i}" aria-label="Play episode">${icon("play")}</button><div style="flex:1;min-width:0"><b>${esc(e.t)}</b><small>${esc(e.d)}${e.dur?" · "+esc(durMin(e.dur)):""}${st?.done?" · ✓ finished":st?.t?` · ${fmtT(st.t)} in`:""}</small>${e.s?`<p>${esc(e.s)}</p>`:""}</div></div>`; }).join("")}</div>`;
   box.onclick = ev => { const b = ev.target.closest("[data-ep]"); if (b) playPod(p, p.eps[+b.dataset.ep]); };
 }
 const POD = $("#pod"); let PCUR = null, lastT = null;
 function playPod(p, e){
   stopVoice(); PCUR = {p, e}; POD.defaultPlaybackRate = S.set.podRate || 1; POD.src = e.u; POD.playbackRate = S.set.podRate || 1; POD.onplaying = () => { if (POD.playbackRate !== (S.set.podRate||1)) POD.playbackRate = S.set.podRate || 1; };
-  const st = S.pod[e.u]; POD.currentTime = 0;
-  POD.addEventListener("loadedmetadata", () => { if (st?.t && !st.done) POD.currentTime = st.t; }, {once:true});
+  const st = S.pod[e.u], at = st && !st.done ? st.t||0 : 0; POD._wait = true;
+  POD.addEventListener("loadedmetadata", () => { if (at) POD.currentTime = at; POD._wait = false; }, {once:true});
   POD.play().catch(()=>{}); $("#pimg").src = p.img; $("#ptt").innerHTML = `${esc(e.t)}<small>${esc(p.name)}</small>`;
   $("#player").classList.add("on"); document.body.classList.add("playing"); $("#prate").textContent = (S.set.podRate||1)+"×";
   if ("mediaSession" in navigator) navigator.mediaSession.metadata = new MediaMetadata({title:e.t, artist:p.name, artwork:[{src:p.img, sizes:"600x600"}]});
@@ -845,6 +871,7 @@ POD.addEventListener("pause", () => { $("#pplay").innerHTML = icon("play"); last
 POD.addEventListener("timeupdate", () => {
   if (!PCUR) return; $("#player .bar i").style.width = (100*POD.currentTime/(POD.duration||1))+"%";
   if (lastT) { const dt = (Date.now()-lastT)/60000; lastT = Date.now(); if (dt>0 && dt<.2) { S.input.listen += dt; lg().in += dt; } }
+  if (POD._wait) return;
   const st = S.pod[PCUR.e.u] ||= {}; st.t = POD.currentTime; if (POD.duration && POD.currentTime/POD.duration > .92 && !st.done) { st.done = today(); addXP(10); toast("Episode finished! +10 XP"); sfx("done"); planCheck(); checkAch(); }
   if (!POD._s || Date.now()-POD._s > 5000) { POD._s = Date.now(); save(); }
 });
@@ -879,10 +906,10 @@ function bindReminder(){
     } catch(e) { toast("Couldn't turn on reminders: "+e.message); }
   };
   if ($("#rcopy")) $("#rcopy").onclick = async () => { try { await navigator.clipboard.writeText(S.rem.code); toast("Code copied. Paste it to Claude"); } catch(e) { toast("Select the code and copy it"); } };
-  if ($("#rtest")) $("#rtest").onclick = async () => { const reg = await navigator.serviceWorker.ready; reg.showNotification("¿Practicamos? 🔥", {body:"This is what your daily reminder looks like.", icon:"sol-icon-192.png"}); };
+  if ($("#rtest")) $("#rtest").onclick = async () => { try { const reg = await navigator.serviceWorker.ready; await reg.showNotification("¿Practicamos? 🔥", {body:"This is what your daily reminder looks like.", icon:"sol-icon-192.png"}); } catch(e) { toast("Notifications are blocked. Allow them in Settings"); } };
   if ($("#rics")) $("#rics").onclick = () => {
     const tm = $("#rtime").value || "19:00"; S.rem.time = tm; save(); const [hh,mm] = tm.split(":"), d = today().replace(/-/g,"");
-    const ics = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Sol//Spanish//EN","BEGIN:VEVENT",`UID:sol-daily-${Date.now()}@sol`,`DTSTAMP:${d}T000000Z`,`DTSTART:${d}T${hh}${mm}00`,"DURATION:PT15M","RRULE:FREQ=DAILY","SUMMARY:Spanish with Sol ☀️","DESCRIPTION:Time for today's Spanish: a lesson, your flashcards and a bit of listening. "+location.href.split("#")[0],"URL:"+location.href.split("#")[0],"BEGIN:VALARM","ACTION:DISPLAY","DESCRIPTION:Spanish time!","TRIGGER:PT0M","END:VALARM","END:VEVENT","END:VCALENDAR"].join("\r\n");
+    const ie = t => t.replace(/[\\;,]/g, m => "\\"+m), fold = l => l.length <= 74 ? l : l.match(/.{1,73}/g).join("\r\n "); const ics = ["BEGIN:VCALENDAR","VERSION:2.0","PRODID:-//Sol//Spanish//EN","BEGIN:VEVENT",`UID:sol-daily-${Date.now()}@sol`,`DTSTAMP:${d}T000000Z`,`DTSTART:${d}T${hh}${mm}00`,"DURATION:PT15M","RRULE:FREQ=DAILY","SUMMARY:Spanish with Sol ☀️","DESCRIPTION:"+ie("Time for today's Spanish: a lesson, your flashcards and a bit of listening. "+location.href.split("#")[0]),"URL:"+location.href.split("#")[0],"BEGIN:VALARM","ACTION:DISPLAY","DESCRIPTION:Spanish time!","TRIGGER:PT0M","END:VALARM","END:VEVENT","END:VCALENDAR"].map(fold).join("\r\n");
     const a = document.createElement("a"); a.href = "data:text/calendar;charset=utf-8,"+encodeURIComponent(ics); a.download = "sol-reminder.ics"; document.body.appendChild(a); a.click(); a.remove();
   };
 }
@@ -899,10 +926,10 @@ document.addEventListener("click", e => {
   if (w) {
     const r = w.getBoundingClientRect(), g = w.dataset.g, word = w.dataset.w, line = w.closest("[data-line]");
     pop.innerHTML = `<b>${esc(word)}</b>${g?esc(g):`<span style="opacity:.8">No translation saved. <a href="https://www.spanishdict.com/translate/${encodeURIComponent(word)}" target="_blank" rel="noopener" style="color:var(--sun)">Look it up ↗</a></span>`}<br><button id="padd">+ Add to my cards</button>`;
-    pop.style.display = "block"; pop.style.left = Math.max(8, Math.min(innerWidth-290, r.left))+"px"; pop.style.top = Math.min(innerHeight-130, r.bottom+8)+"px";
+    pop.style.display = "block"; pop.style.left = Math.max(8, Math.min(innerWidth-290, r.left))+"px"; const ph = pop.offsetHeight; pop.style.top = (r.bottom+8+ph > innerHeight-8 ? Math.max(8, r.top-8-ph) : r.bottom+8)+"px";
     say(word);
     $("#padd").onclick = ev => { ev.stopPropagation(); pop.style.display = "none"; const ex = line ? first(line.dataset.line).replace(LBL,"") : ""; const en = line?.querySelector("em")?.textContent || "";
-      if (g && !S.mine.some(c=>c[0]===word)) { S.mine.push([word, g, ex, en]); S.deckOn.mine = true; save(); sfx("coin"); toast("Added to My cards"); checkAch(); } else addCardForm({es:word, en:g||"", ex, exEn:en}); };
+      if (hasMine(word)) toast("Already in your cards"); else if (g) { S.mine.push([word, g, ex, en]); S.deckOn.mine = true; save(); sfx("coin"); toast("Added to My cards"); checkAch(); } else addCardForm({es:word, en:"", ex, exEn:en}); };
     return;
   }
   if (!e.target.closest("#pop")) pop.style.display = "none";
@@ -940,11 +967,13 @@ const VERBS = [
 
 /* ================= start ================= */
 if ("serviceWorker" in navigator && location.protocol !== "file:") {
-  navigator.serviceWorker.register("sol-sw.js").catch(()=>{});
+  const hadSW = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.register("sol-sw.js").then(reg => document.addEventListener("visibilitychange", () => { if (document.visibilityState==="visible") reg.update().catch(()=>{}); })).catch(()=>{});
   let reloaded = false;   // a new version took over: reload when it's safe, so updates show straight away
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (reloaded) return; const go = () => { if (!L && !$("#ov").classList.contains("on") && (POD.paused||!PCUR)) { reloaded = true; location.reload(); } else setTimeout(go, 4000); }; if (navigator.serviceWorker.controller) go(); });
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (reloaded) return; const go = () => { if (!L && !$("#ov").classList.contains("on") && (POD.paused||!PCUR)) { reloaded = true; location.reload(); } else setTimeout(go, 4000); }; if (hadSW) go(); });
 }
 document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && !L && !$("#ov").classList.contains("on")) show(tab); else save(); });
+if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 show("learn");
 if (location.hash === "#cards") study(activeDecks());
 if (!S.cnt.lessons) setTimeout(()=>toast("¡Bienvenido! Tap Start to begin"), 700);

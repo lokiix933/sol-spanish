@@ -1,5 +1,5 @@
 /* Sol Spanish offline support + daily reminders. The app works without internet; videos, podcasts and natural voice clips need it. */
-const CACHE = "sol-v6";
+const CACHE = "sol-v7";
 const SHELL = ["spanish-app.html", "spanish-content.js", "sol-library.js", "sol-app.js", "sol-manifest.webmanifest", "sol-icon-192.png", "sol-icon-512.png", "sol-icon-180.png"];
 
 self.addEventListener("install", e => {
@@ -18,13 +18,13 @@ self.addEventListener("fetch", e => {
   if (e.request.headers.has("range") || /\.mp3$/.test(url.pathname)) return;
   /* always-fresh data files: network first, cache as a fallback */
   if (own && /(sol-podcasts|index)\.json$/.test(url.pathname)) {
-    e.respondWith(fetch(e.request).then(r => { if (r.ok) { const cl = r.clone(); caches.open(CACHE).then(c => c.put(e.request, cl)); } return r; }).catch(() => caches.match(e.request)));
+    e.respondWith(fetch(e.request).then(r => { if (r.ok) { const cl = r.clone(); caches.open(CACHE).then(c => c.put(e.request, cl)); } return r; }).catch(() => caches.match(e.request).then(h => h || Response.error())));
     return;
   }
   /* everything else: serve from cache straight away, refresh it in the background */
   e.respondWith(caches.open(CACHE).then(async c => {
     const hit = await c.match(e.request, {ignoreSearch: own});
-    const net = fetch(e.request).then(r => { if (r && (r.ok || r.type === "opaque")) c.put(e.request, r.clone()); return r; }).catch(() => hit);
+    const net = fetch(e.request).then(r => { if (r && (r.ok || r.type === "opaque")) c.put(e.request, r.clone()); return r; }).catch(() => hit || Response.error());
     return hit || net;
   }));
 });
